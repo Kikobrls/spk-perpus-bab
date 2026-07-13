@@ -4,6 +4,21 @@
  * Untuk membaca hasil ekspor Google Form
  */
 
+// Polyfill ringan agar tetap berjalan bila ekstensi mbstring dimatikan
+// oleh hosting (beberapa paket gratis menonaktifkannya secara default).
+if (!function_exists('mb_strtolower')) {
+    function mb_strtolower($s, $enc = 'UTF-8') { return strtolower($s); }
+}
+if (!function_exists('mb_strpos')) {
+    function mb_strpos($h, $n, $o = 0, $enc = 'UTF-8') { return strpos($h, $n, $o); }
+}
+if (!function_exists('mb_strlen')) {
+    function mb_strlen($s, $enc = 'UTF-8') { return strlen($s); }
+}
+if (!function_exists('mb_substr')) {
+    function mb_substr($s, $start, $length = null, $enc = 'UTF-8') { return substr($s, $start, $length ?? strlen($s)); }
+}
+
 /**
  * Membaca file upload (CSV atau XLSX) menjadi array baris.
  * Baris pertama dianggap header.
@@ -67,20 +82,68 @@ function parseCsvFile(string $path): array {
 }
 
 /**
- * Parse file XLSX (sheet pertama) menggunakan ZipArchive + SimpleXML.
+ * Baca seluruh entri ZIP menjadi map nama => isi.
+ * Menggunakan ZipArchive bila tersedia; jika tidak (mis. hosting gratis
+ * seperti InfinityFree), gunakan parser ZIP murni PHP (gzinflate).
+ */
+function zipReadAllEntries(string $path): array {
+    if (class_exists('ZipArchive')) {
+        $zip = new ZipArchive();
+        if ($zip->open($path) !== true) {
+            throw new Exception('Gagal membuka file Excel. Pastikan file valid.');
+        }
+        $entries = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $st = $zip->statIndex($i);
+            if ($st === false) continue;
+            $entries[$st['name']] = $zip->getFromIndex($i);
+        }
+        $zip->close();
+        return $entries;
+    }
+
+    // ---- Fallback: parser ZIP manual ----
+    $data = file_get_contents($path);
+    if ($data === false) throw new Exception('Gagal membaca file Excel.');
+
+    $eocd = strrpos($data, "PK\x05\x06");
+    if ($eocd === false) throw new Exception('File Excel tidak valid (bukan arsip ZIP).');
+    $u = unpack('vdisk/vcddisk/vnum/vtotal/Vcdsize/Vcdoffset/vclen', substr($data, $eocd + 4, 18));
+
+    $entries = [];
+    $pos = $u['cdoffset'];
+    for ($i = 0; $i < $u['total']; $i++) {
+        if (substr($data, $pos, 4) !== "PK\x01\x02") break;
+        $h = unpack('vmade/vneed/vflags/vmethod/vtime/vdate/Vcrc/Vcsize/Vusize/vnlen/velen/vclen/vdisk/vint/Vext/Voffset',
+            substr($data, $pos + 4, 42));
+        $name = substr($data, $pos + 46, $h['nlen']);
+        $lo = $h['offset'];
+        if (substr($data, $lo, 4) === "PK\x03\x04") {
+            $lh = unpack('vneed/vflags/vmethod/vtime/vdate/Vcrc/Vcsize/Vusize/vnlen/velen', substr($data, $lo + 4, 26));
+            $raw = substr($data, $lo + 30 + $lh['nlen'] + $lh['elen'], $h['csize']);
+            if ($h['method'] === 8) {
+                $inflated = @gzinflate($raw);
+                $entries[$name] = $inflated === false ? '' : $inflated;
+            } elseif ($h['method'] === 0) {
+                $entries[$name] = $raw;
+            }
+        }
+        $pos += 46 + $h['nlen'] + $h['elen'] + $h['clen'];
+    }
+    if (empty($entries)) throw new Exception('File Excel tidak dapat dibaca.');
+    return $entries;
+}
+
+/**
+ * Parse file XLSX (sheet pertama) — tanpa ketergantungan wajib pada ZipArchive.
  */
 function parseXlsxFile(string $path): array {
-    if (!class_exists('ZipArchive')) {
-        throw new Exception('Ekstensi ZIP PHP tidak tersedia untuk membaca .xlsx');
-    }
-    $zip = new ZipArchive();
-    if ($zip->open($path) !== true) {
-        throw new Exception('Gagal membuka file Excel. Pastikan file valid.');
-    }
+    $entries = zipReadAllEntries($path);
+    $get = fn(string $name) => $entries[$name] ?? false;
 
     // Shared strings
     $sharedStrings = [];
-    $ssXml = $zip->getFromName('xl/sharedStrings.xml');
+    $ssXml = $get('xl/sharedStrings.xml');
     if ($ssXml !== false) {
         $ss = simplexml_load_string($ssXml);
         if ($ss !== false) {
@@ -99,8 +162,8 @@ function parseXlsxFile(string $path): array {
 
     // Cari sheet pertama via workbook & rels
     $sheetPath = 'xl/worksheets/sheet1.xml';
-    $wbXml = $zip->getFromName('xl/workbook.xml');
-    $relsXml = $zip->getFromName('xl/_rels/workbook.xml.rels');
+    $wbXml = $get('xl/workbook.xml');
+    $relsXml = $get('xl/_rels/workbook.xml.rels');
     if ($wbXml !== false && $relsXml !== false) {
         $wb = simplexml_load_string($wbXml);
         $rels = simplexml_load_string($relsXml);
@@ -118,8 +181,7 @@ function parseXlsxFile(string $path): array {
         }
     }
 
-    $sheetXml = $zip->getFromName($sheetPath);
-    $zip->close();
+    $sheetXml = $get($sheetPath);
     if ($sheetXml === false) throw new Exception('Worksheet tidak ditemukan dalam file Excel.');
 
     $sheet = simplexml_load_string($sheetXml);
@@ -202,4 +264,97 @@ function extractNumericValue(string $text): ?float {
         return (float)str_replace(',', '.', $m[0]);
     }
     return null;
+}
+
+// ================= DUKUNGAN FORMAT SEDERHANA (FRASA + NAMA KRITERIA) =================
+
+/**
+ * Skala frasa AHP Bahasa Indonesia => nilai Saaty.
+ * Urutan penting: frasa yang lebih spesifik/panjang dicek lebih dulu.
+ */
+function ahpPhraseScale(): array {
+    return [
+        'mutlak lebih penting'  => 9.0,
+        'jauh lebih penting'    => 7.0,
+        'sangat lebih penting'  => 7.0,
+        'sedikit lebih penting' => 3.0,
+        'agak lebih penting'    => 3.0,
+        'lebih penting'         => 5.0,
+        'sama penting'          => 1.0,
+    ];
+}
+
+/**
+ * Deteksi intensitas Saaty dari frasa dalam teks jawaban.
+ * Contoh: "Mutlak lebih penting Kelengkapan Koleksi" => 9.0
+ *         "Tanggap lebih penting" => 5.0, "Sama penting" => 1.0
+ */
+function ahpPhraseIntensity(string $text): ?float {
+    $t = mb_strtolower($text);
+    $t = preg_replace('/\s+/u', ' ', $t);
+    foreach (ahpPhraseScale() as $phrase => $val) {
+        if (mb_strpos($t, $phrase) !== false) return $val;
+    }
+    return null;
+}
+
+/**
+ * Normalisasi teks untuk pencocokan nama kriteria.
+ */
+function normalizeNameText(string $s): string {
+    $s = mb_strtolower($s);
+    $s = preg_replace('/[^\p{L}\p{N}]+/u', ' ', $s);
+    return trim(preg_replace('/\s+/u', ' ', $s));
+}
+
+/**
+ * Bangun peta nama kriteria (ternormalisasi) => KODE.
+ * Varian yang dikenali: nama lengkap, nama tanpa bagian dalam kurung,
+ * dan isi kurung. Contoh "Tanggap (Responsiveness)" =>
+ * "tanggap responsiveness", "tanggap", "responsiveness".
+ */
+function buildKriteriaNameMap(array $kriteria): array {
+    $map = [];
+    foreach ($kriteria as $k) {
+        $kode = strtoupper($k['kode']);
+        $nama = trim((string)$k['nama']);
+        $variants = [];
+        if ($nama !== '') $variants[] = $nama;
+        $noParen = trim(preg_replace('/\s*\([^)]*\)/', '', $nama));
+        if ($noParen !== '' && strcasecmp($noParen, $nama) !== 0) $variants[] = $noParen;
+        if (preg_match_all('/\(([^)]+)\)/', $nama, $m)) {
+            foreach ($m[1] as $p) { $p = trim($p); if ($p !== '') $variants[] = $p; }
+        }
+        foreach ($variants as $v) {
+            $norm = normalizeNameText($v);
+            if ($norm !== '' && mb_strlen($norm) >= 3 && !isset($map[$norm])) {
+                $map[$norm] = $kode;
+            }
+        }
+    }
+    // Nama terpanjang dicek lebih dulu agar substring tidak salah cocok
+    uksort($map, fn($a, $b) => mb_strlen($b) <=> mb_strlen($a));
+    return $map;
+}
+
+/**
+ * Ekstrak kode kriteria dari teks berdasarkan NAMA kriteria yang disebut.
+ * Mengembalikan array kode berurutan sesuai posisi kemunculan dalam teks.
+ */
+function extractKriteriaByName(string $text, array $nameMap): array {
+    $norm = normalizeNameText($text);
+    if ($norm === '' || empty($nameMap)) return [];
+    $found = []; // posisi => kode
+    foreach ($nameMap as $name => $kode) {
+        $pattern = '/(?<![\p{L}\p{N}])' . preg_quote($name, '/') . '(?![\p{L}\p{N}])/u';
+        if (preg_match($pattern, $norm, $m, PREG_OFFSET_CAPTURE)) {
+            $pos = $m[0][1];
+            $len = strlen($m[0][0]);
+            // Mask agar nama lebih pendek tidak cocok di area yang sama
+            $norm = substr($norm, 0, $pos) . str_repeat('#', $len) . substr($norm, $pos + $len);
+            $found[$pos] = $kode;
+        }
+    }
+    ksort($found);
+    return array_values(array_unique($found));
 }

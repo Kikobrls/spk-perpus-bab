@@ -96,14 +96,27 @@ if ($format === 'excel') {
         $sheets = array_merge(array_slice($sheets, 0, 2), ['Matriks Pairwise' => $tblPairwise], array_slice($sheets, 2));
     }
 
-    $tmp = tempnam(sys_get_temp_dir(), 'xlsx');
-    writeXlsx($sheets, $tmp);
+    // Bangun XLSX sepenuhnya di memori (tanpa ZipArchive / tempnam / readfile)
+    // agar kompatibel dengan hosting gratis seperti InfinityFree (menghindari
+    // error 500 akibat ekstensi zip nonaktif atau direktori temp terbatas).
+    try {
+        $bin = buildXlsxString($sheets);
+    } catch (Throwable $ex) {
+        http_response_code(500);
+        header('Content-Type: text/plain; charset=utf-8');
+        echo 'Gagal membuat file Excel: ' . $ex->getMessage();
+        exit;
+    }
+
+    // Bersihkan semua output buffer agar file tidak korup
+    while (ob_get_level() > 0) { ob_end_clean(); }
 
     header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     header('Content-Disposition: attachment; filename="hasil_ahp_saw_' . $tanggal . '.xlsx"');
-    header('Content-Length: ' . filesize($tmp));
-    readfile($tmp);
-    unlink($tmp);
+    header('Content-Length: ' . strlen($bin));
+    header('Cache-Control: max-age=0, no-cache, must-revalidate');
+    header('Pragma: public');
+    echo $bin;
     exit;
 }
 

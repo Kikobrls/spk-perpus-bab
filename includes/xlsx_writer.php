@@ -2,6 +2,12 @@
 /**
  * Penulis file XLSX sederhana (tanpa dependensi eksternal).
  * Mendukung banyak sheet, tiap sheet berupa array baris (array of arrays).
+ *
+ * Versi ini TIDAK menggunakan ZipArchive maupun file sementara (tempnam),
+ * sehingga kompatibel dengan hosting gratis seperti InfinityFree yang
+ * sering menonaktifkan ekstensi zip / membatasi akses direktori temp
+ * (penyebab umum HTTP 500 saat ekspor Excel).
+ * Arsip ZIP dibangun langsung di memori dengan gzdeflate + crc32.
  */
 
 function xlsxEscape(string $s): string {
@@ -20,14 +26,80 @@ function xlsxColLetter(int $idx): string {
 }
 
 /**
- * @param array $sheets map namaSheet => array baris
- * @param string $outputPath path file tujuan
+ * Pembuat arsip ZIP murni PHP (in-memory, tanpa ekstensi zip).
  */
-function writeXlsx(array $sheets, string $outputPath): void {
-    $zip = new ZipArchive();
-    if ($zip->open($outputPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-        throw new Exception('Gagal membuat file XLSX.');
+class SimpleZipBuilder {
+    private string $data = '';
+    private array $central = [];
+    private int $count = 0;
+
+    public function addFile(string $name, string $content): void {
+        $crc = crc32($content);
+        $usize = strlen($content);
+        $compressed = gzdeflate($content, 6);
+        $csize = strlen($compressed);
+        $method = 8; // deflate
+        if ($csize >= $usize) { // simpan tanpa kompresi jika tidak menguntungkan
+            $compressed = $content;
+            $csize = $usize;
+            $method = 0;
+        }
+        $offset = strlen($this->data);
+
+        // Local file header
+        $this->data .= "PK\x03\x04"
+            . pack('v', 20)          // version needed
+            . pack('v', 0x0800)      // flags: UTF-8 names
+            . pack('v', $method)
+            . pack('v', 0) . pack('v', 0) // time, date
+            . pack('V', $crc)
+            . pack('V', $csize)
+            . pack('V', $usize)
+            . pack('v', strlen($name))
+            . pack('v', 0)
+            . $name
+            . $compressed;
+
+        // Central directory record
+        $this->central[] = "PK\x01\x02"
+            . pack('v', 20)          // version made by
+            . pack('v', 20)          // version needed
+            . pack('v', 0x0800)
+            . pack('v', $method)
+            . pack('v', 0) . pack('v', 0)
+            . pack('V', $crc)
+            . pack('V', $csize)
+            . pack('V', $usize)
+            . pack('v', strlen($name))
+            . pack('v', 0) . pack('v', 0) // extra, comment
+            . pack('v', 0)                // disk
+            . pack('v', 0)                // internal attrs
+            . pack('V', 32)               // external attrs
+            . pack('V', $offset)
+            . $name;
+        $this->count++;
     }
+
+    public function build(): string {
+        $cd = implode('', $this->central);
+        $cdOffset = strlen($this->data);
+        return $this->data . $cd
+            . "PK\x05\x06"
+            . pack('v', 0) . pack('v', 0)
+            . pack('v', $this->count) . pack('v', $this->count)
+            . pack('V', strlen($cd))
+            . pack('V', $cdOffset)
+            . pack('v', 0);
+    }
+}
+
+/**
+ * Bangun konten XLSX sebagai string biner (in-memory).
+ *
+ * @param array $sheets map namaSheet => array baris
+ */
+function buildXlsxString(array $sheets): string {
+    $zip = new SimpleZipBuilder();
 
     $sheetNames = array_keys($sheets);
     $n = count($sheetNames);
@@ -42,10 +114,10 @@ function writeXlsx(array $sheets, string $outputPath): void {
         $ct .= '<Override PartName="/xl/worksheets/sheet' . $i . '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
     }
     $ct .= '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>';
-    $zip->addFromString('[Content_Types].xml', $ct);
+    $zip->addFile('[Content_Types].xml', $ct);
 
     // _rels/.rels
-    $zip->addFromString('_rels/.rels',
+    $zip->addFile('_rels/.rels',
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
@@ -60,7 +132,7 @@ function writeXlsx(array $sheets, string $outputPath): void {
         $wb .= '<sheet name="' . $safe . '" sheetId="' . $sheetId . '" r:id="rId' . $sheetId . '"/>';
     }
     $wb .= '</sheets></workbook>';
-    $zip->addFromString('xl/workbook.xml', $wb);
+    $zip->addFile('xl/workbook.xml', $wb);
 
     // xl/_rels/workbook.xml.rels
     $rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -70,10 +142,10 @@ function writeXlsx(array $sheets, string $outputPath): void {
     }
     $rels .= '<Relationship Id="rId' . ($n + 1) . '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>';
     $rels .= '</Relationships>';
-    $zip->addFromString('xl/_rels/workbook.xml.rels', $rels);
+    $zip->addFile('xl/_rels/workbook.xml.rels', $rels);
 
     // xl/styles.xml (default + bold header)
-    $zip->addFromString('xl/styles.xml',
+    $zip->addFile('xl/styles.xml',
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         . '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         . '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
@@ -103,8 +175,21 @@ function writeXlsx(array $sheets, string $outputPath): void {
             $xml .= '</row>';
         }
         $xml .= '</sheetData></worksheet>';
-        $zip->addFromString('xl/worksheets/sheet' . ($i + 1) . '.xml', $xml);
+        $zip->addFile('xl/worksheets/sheet' . ($i + 1) . '.xml', $xml);
     }
 
-    $zip->close();
+    return $zip->build();
+}
+
+/**
+ * Kompatibilitas lama: tulis XLSX ke file.
+ *
+ * @param array $sheets map namaSheet => array baris
+ * @param string $outputPath path file tujuan
+ */
+function writeXlsx(array $sheets, string $outputPath): void {
+    $bin = buildXlsxString($sheets);
+    if (file_put_contents($outputPath, $bin) === false) {
+        throw new Exception('Gagal membuat file XLSX.');
+    }
 }
