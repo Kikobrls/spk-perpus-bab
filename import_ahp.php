@@ -97,16 +97,59 @@ function fmt($v, $d = 4) { return number_format((float)$v, $d); }
         Proses AHP
       </button>
       <a href="sample_ahp.csv" download class="text-xs font-mono-app text-emerald-400 hover:underline flex items-center gap-1">
-        <i data-lucide="download" class="w-3 h-3"></i> Unduh contoh format CSV
+        <i data-lucide="download" class="w-3 h-3"></i> Unduh contoh format kode (C1 vs C2)
+      </a>
+      <a href="sample_ahp_simple.csv" download class="text-xs font-mono-app text-emerald-400 hover:underline flex items-center gap-1">
+        <i data-lucide="download" class="w-3 h-3"></i> Unduh contoh format sederhana (frasa)
       </a>
     </form>
     <div class="mt-6 text-xs font-mono-app text-slate-500 space-y-1 border-t border-slate-800 pt-4">
-      <p class="text-slate-400 font-bold uppercase tracking-wider mb-2">Format File:</p>
-      <p>&bull; Baris pertama = header. Setiap kolom perbandingan harus memuat <span class="text-emerald-400">dua kode kriteria</span>, contoh: <span class="text-slate-300">"Perbandingan C1 vs C2"</span></p>
-      <p>&bull; Jawaban berupa skala Saaty 1&ndash;9: <span class="text-slate-300">"5"</span>, <span class="text-slate-300">"1/3"</span>, atau menyebut pemenang: <span class="text-slate-300">"C2 (5)"</span></p>
+      <p class="text-slate-400 font-bold uppercase tracking-wider mb-2">Format File yang Didukung:</p>
+      <p>&bull; Baris pertama = header. Setiap kolom perbandingan harus memuat <span class="text-emerald-400">dua kode kriteria</span> (mis. <span class="text-slate-300">"Perbandingan C1 vs C2"</span>) <span class="text-slate-400">atau</span> <span class="text-emerald-400">dua nama kriteria</span> (mis. <span class="text-slate-300">"Tanggap vs Kelengkapan Koleksi"</span>)</p>
+      <p>&bull; Jawaban boleh berupa angka skala Saaty 1&ndash;9 (<span class="text-slate-300">"5"</span>, <span class="text-slate-300">"1/3"</span>), teks yang menyebut pemenang (<span class="text-slate-300">"C2 (5)"</span>) &mdash; <span class="text-emerald-400">atau frasa sederhana</span> seperti pilihan Google Form, lihat legenda di bawah</p>
       <p>&bull; Jawaban banyak responden otomatis diagregasi dengan <span class="text-emerald-400">rata-rata geometrik</span></p>
-      <p>&bull; Kriteria terdaftar: <?php foreach ($kriteria as $k): ?><span class="text-slate-300"><?= e($k['kode']) ?></span> <?php endforeach; ?></p>
+      <p>&bull; Kriteria terdaftar: <?php foreach ($kriteria as $k): ?><span class="text-slate-300"><?= e($k['kode']) ?> &ndash; <?= e($k['nama']) ?></span><?php if ($k !== end($kriteria)): ?>, <?php endif; ?><?php endforeach; ?></p>
     </div>
+  </div>
+
+  <!-- Legenda Skala Frasa Sederhana -->
+  <div class="bg-slate-800/30 rounded-2xl border border-slate-800 p-8">
+    <h2 class="text-sm font-bold uppercase tracking-widest text-slate-300 mb-4 flex items-center gap-2">
+      <i data-lucide="list-checks" class="w-4 h-4 text-emerald-400"></i>
+      Legenda Skala Perbandingan (Format Sederhana)
+    </h2>
+    <p class="text-xs text-slate-400 mb-4">
+      Cukup buat kolom Google Form berjudul misalnya <span class="text-emerald-400 font-mono-app">"Tanggap vs Kelengkapan Koleksi"</span>,
+      lalu berikan pilihan jawaban berupa frasa berikut (contoh memihak <span class="text-slate-300 font-semibold">Kelengkapan Koleksi</span>
+      di sisi kiri dan <span class="text-slate-300 font-semibold">Tanggap</span> di sisi kanan &mdash; sesuaikan nama kriteria sesuai kolom Anda):
+    </p>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs text-slate-300">
+        <thead class="text-[10px] uppercase text-slate-500 border-b border-slate-800 bg-slate-800/50">
+          <tr>
+            <th class="py-2.5 px-4 font-bold tracking-wider">Pilihan Jawaban (contoh)</th>
+            <th class="py-2.5 px-4 font-bold tracking-wider text-center">Nilai Saaty</th>
+            <th class="py-2.5 px-4 font-bold tracking-wider">Memihak</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800/50 font-mono-app">
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Mutlak lebih penting Kelengkapan Koleksi</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">9</td><td class="py-2 px-4">Kelengkapan Koleksi</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Sangat lebih penting Kelengkapan Koleksi</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">7</td><td class="py-2 px-4">Kelengkapan Koleksi</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Lebih penting Kelengkapan Koleksi</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">5</td><td class="py-2 px-4">Kelengkapan Koleksi</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Sedikit lebih penting Kelengkapan Koleksi</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">3</td><td class="py-2 px-4">Kelengkapan Koleksi</td></tr>
+          <tr class="bg-slate-800/40"><td class="py-2 px-4 font-bold">Sama penting</td><td class="py-2 px-4 text-center text-slate-300 font-bold">1</td><td class="py-2 px-4">&mdash; (netral)</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Sedikit lebih penting Kenyamanan Ruang Baca</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">3</td><td class="py-2 px-4">Kenyamanan Ruang Baca</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Lebih penting Kenyamanan Ruang Baca</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">5</td><td class="py-2 px-4">Kenyamanan Ruang Baca</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Sangat lebih penting Kenyamanan Ruang Baca</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">7</td><td class="py-2 px-4">Kenyamanan Ruang Baca</td></tr>
+          <tr class="hover:bg-slate-800/20"><td class="py-2 px-4">Mutlak lebih penting Kenyamanan Ruang Baca</td><td class="py-2 px-4 text-center text-emerald-400 font-bold">9</td><td class="py-2 px-4">Kenyamanan Ruang Baca</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-4 text-[11px] text-slate-500">
+      &bull; Ganti <span class="text-slate-300">"Kelengkapan Koleksi"</span> dan <span class="text-slate-300">"Kenyamanan Ruang Baca"</span> dengan
+      nama kriteria yang sesuai pada masing-masing kolom perbandingan Anda &mdash; sistem akan mengenali kriteria secara otomatis dari namanya.<br>
+      &bull; Sistem juga tetap mendukung format lama berbasis kode (C1, C2, dst) bila Anda lebih suka.
+    </p>
   </div>
 
   <?php

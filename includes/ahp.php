@@ -24,11 +24,18 @@ function ahpRandomIndex(int $n): float {
  * Format yang didukung:
  * - Header kolom mengandung 2 kode kriteria, mis. "Perbandingan C1 vs C2",
  *   "Seberapa penting C1 dibanding C2?"
+ *   ATAU 2 NAMA kriteria, mis. "Daya Tanggap vs Kelengkapan Koleksi"
  * - Jawaban dapat berupa:
  *   a) Angka skala Saaty: "5", "3 - Sedikit lebih penting", "1/3"
  *      => nilai a_ij untuk (kriteria pertama vs kedua)
  *   b) Teks yang menyebut kode pemenang + intensitas: "C2 (5)", "C2 lebih penting - 5"
  *      => jika pemenang = kriteria kedua, nilai dibalik (1/intensitas)
+ *   c) FRASA SEDERHANA (Google Form skala pilihan), mis.:
+ *      "Mutlak lebih penting Kelengkapan Koleksi"  => 9 untuk Kelengkapan Koleksi
+ *      "Sangat lebih penting Kenyamanan Ruang Baca" => 7 untuk Kenyamanan Ruang Baca
+ *      "Tanggap lebih penting"                      => 5 untuk kriteria Tanggap
+ *      "Sedikit lebih penting <nama>"               => 3 untuk kriteria tsb
+ *      "Sama penting"                               => 1
  *
  * @param array $headers header kolom
  * @param array $rows    baris jawaban responden
@@ -40,19 +47,24 @@ function buildPairwiseMatrix(array $headers, array $rows, array $kriteria): arra
     foreach ($kriteria as $k) {
         $kodeToId[strtoupper($k['kode'])] = $k['id'];
     }
+    $nameMap = buildKriteriaNameMap($kriteria);
 
-    // Petakan kolom -> pasangan kriteria
+    // Petakan kolom -> pasangan kriteria (berdasarkan kode ATAU nama kriteria)
     $pairCols = []; // colIndex => [kodeA, kodeB]
     foreach ($headers as $i => $h) {
         $codes = extractKodeKriteria($h);
         $codes = array_values(array_unique(array_filter($codes, fn($c) => isset($kodeToId[$c]))));
+        if (count($codes) < 2) {
+            // Coba cocokkan berdasarkan NAMA kriteria, mis. "Daya Tanggap vs Kelengkapan Koleksi"
+            $codes = extractKriteriaByName($h, $nameMap);
+        }
         if (count($codes) >= 2) {
             $pairCols[$i] = [$codes[0], $codes[1]];
         }
     }
 
     if (empty($pairCols)) {
-        throw new Exception('Tidak ditemukan kolom perbandingan berpasangan. Pastikan header kolom mengandung dua kode kriteria, contoh: "Perbandingan C1 vs C2".');
+        throw new Exception('Tidak ditemukan kolom perbandingan berpasangan. Pastikan header kolom mengandung dua kode kriteria (contoh: "Perbandingan C1 vs C2") atau dua nama kriteria (contoh: "Daya Tanggap vs Kelengkapan Koleksi").');
     }
 
     $warnings = [];
@@ -65,7 +77,7 @@ function buildPairwiseMatrix(array $headers, array $rows, array $kriteria): arra
             $raw = trim((string)($row[$col] ?? ''));
             if ($raw === '') continue;
 
-            $value = parsePairwiseAnswer($raw, $ka, $kb);
+            $value = parsePairwiseAnswer($raw, $ka, $kb, $nameMap);
             if ($value === null || $value <= 0) {
                 $warnings[] = "Baris " . ($rowIdx + 2) . ", kolom \"{$headers[$col]}\": jawaban \"$raw\" tidak dapat dibaca, dilewati.";
                 continue;
@@ -136,20 +148,38 @@ function buildPairwiseMatrix(array $headers, array $rows, array $kriteria): arra
 
 /**
  * Parse satu jawaban pairwise.
+ * @param array $nameMap peta nama kriteria ternormalisasi => kode (opsional)
  * @return float|null nilai a_ij untuk (kodeA vs kodeB)
  */
-function parsePairwiseAnswer(string $raw, string $kodeA, string $kodeB): ?float {
+function parsePairwiseAnswer(string $raw, string $kodeA, string $kodeB, array $nameMap = []): ?float {
     $codesInAnswer = extractKodeKriteria($raw);
     $num = extractNumericValue($raw);
+    $phrase = ahpPhraseIntensity($raw); // intensitas dari frasa, mis. "mutlak lebih penting" => 9
 
+    // Tentukan pemenang: dari kode (C1/C2) atau dari NAMA kriteria yang disebut
+    $winner = null;
     if (!empty($codesInAnswer)) {
-        // Jawaban menyebut kriteria pemenang, mis. "C2 lebih penting (5)"
         $winner = $codesInAnswer[0];
-        $intensity = ($num !== null && $num > 0) ? $num : 1.0;
+    } elseif (!empty($nameMap)) {
+        $byName = extractKriteriaByName($raw, $nameMap);
+        if (!empty($byName)) $winner = $byName[0];
+    }
+
+    if ($winner !== null) {
+        // Jawaban menyebut kriteria pemenang, mis. "C2 lebih penting (5)"
+        // atau "Mutlak lebih penting Kelengkapan Koleksi"
+        $intensity = $phrase ?? (($num !== null && $num > 0) ? $num : 1.0);
         if ($intensity < 1) $intensity = 1 / $intensity; // normalisasi jika user isi pecahan
         if ($winner === $kodeA) return $intensity;
         if ($winner === $kodeB) return 1 / $intensity;
         return null;
+    }
+
+    // Frasa tanpa nama kriteria: "Sama penting" => 1 (netral)
+    if ($phrase !== null) {
+        if (abs($phrase - 1.0) < 1e-9) return 1.0;
+        // Frasa intensitas tanpa pemenang jelas => dianggap memihak kriteria pertama
+        return $phrase;
     }
 
     // Jawaban murni angka / pecahan: langsung a_ij (A vs B)
